@@ -1,26 +1,28 @@
-# One-click hotspot for Ubuntu
+# Ubuntu Wi-Fi Hotspot
 
 Share your laptop's Wi-Fi as a hotspot **without disconnecting from Wi-Fi**.
 
 Ubuntu's built-in hotspot turns your Wi-Fi connection off, so it can only share
-internet from another source, such as a cable. This adds a **Hotspot** app icon
-that keeps you connected: click it to turn the hotspot on, click it again to
-turn it off.
+internet from another source, such as a cable. This adds a **Hotspot** switch to
+the Quick Settings menu that keeps you connected, and an icon in the top bar
+that is visible whenever the hotspot is on.
 
-It is one Bash script of about 300 lines, with no background service of its own.
+It is one Bash script and a small GNOME extension, with no background service of
+its own.
 
 ## Will it work on my laptop?
 
 You need:
 
-- Ubuntu with GNOME and NetworkManager (the default desktop)
+- Ubuntu with GNOME and NetworkManager (the default desktop); the panel switch
+  needs GNOME 50
 - a Wi-Fi card that can be a client and an access point at the same time
 
 The script can check without changing anything:
 
 ```bash
-git clone https://github.com/Muhammad-Hamza-dev-1899/one-click-hotspot.git
-cd one-click-hotspot
+git clone https://github.com/Muhammad-Hamza-dev-1899/ubuntu-wifi-hotspot.git
+cd ubuntu-wifi-hotspot
 ./wifi-hotspot.sh check
 ```
 
@@ -37,20 +39,27 @@ sudo ./wifi-hotspot.sh install "My Hotspot"
 ```
 
 It asks you to choose a hotspot password, and installs `hostapd` from Ubuntu's
-repositories if you don't have it.
+repositories if you don't have it. Then log out and back in, so GNOME loads the
+panel switch.
 
 ## Use
 
-Open your apps, click **Hotspot** and enter your laptop password. A notification
-says whether the hotspot is on, off, or why it could not start. Right-click the
-icon and choose **Pin to Dash** to keep it handy.
+Open the menu at the top right of the screen, click **Hotspot** and enter your
+laptop password. The switch lights up and says **On**, and a hotspot icon stays
+in the top bar until the hotspot is off. If it could not start, a notification
+says why.
 
-The hotspot stays on until you click the icon again or restart the laptop.
+The switch shows whether the hotspot is really running, however it was started,
+so it also goes off if the hotspot crashes. The hotspot stays on until you turn
+it off or restart the laptop.
+
+There is also a **Hotspot** icon in your apps that does the same job.
 
 | To do this | Run |
 |---|---|
 | Change the name or password | `sudo wifi-hotspot install "New Name"` |
 | Turn it on or off from a terminal | `sudo wifi-hotspot start` / `sudo wifi-hotspot stop` |
+| Add only the panel switch (from this folder) | `./wifi-hotspot.sh panel` |
 | Remove everything except `hostapd` | `sudo wifi-hotspot uninstall` |
 
 ## Limits
@@ -97,6 +106,9 @@ That reads: one client plus one access point, on a single channel. So the script
 3. runs `hostapd` on `ap0`, plugged into a bridge called `hotspot0`
 4. has NetworkManager share your internet with that bridge (addresses, DNS, NAT)
 
+The panel switch asks systemd whether `hostapd` is running, and listens for
+changes instead of checking repeatedly.
+
 ### Why not let NetworkManager run `ap0` too?
 
 That was the first version, and it failed with:
@@ -120,8 +132,6 @@ established project that can also share Wi-Fi over the same card. It has a full
 window, QR codes and many more options. Use this one if you want something small
 that you can read in a few minutes.
 
-## Credits
-
-Built with the help of [Claude](https://claude.com/claude-code).
+## License
 
 Licensed under the [MIT License](LICENSE).

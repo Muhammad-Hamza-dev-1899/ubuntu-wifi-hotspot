@@ -6,10 +6,13 @@
 # interface (ap0) on the same radio instead. The radio can only do both on one
 # channel, so the hotspot always uses the channel the client is already on.
 #
-#   sudo ./wifi-hotspot.sh install [NAME]   add a "Hotspot" on/off app icon (once)
+#   sudo ./wifi-hotspot.sh install [NAME]   add the app icon and panel switch (once)
 #   sudo ./wifi-hotspot.sh uninstall        remove it again
 #
-# Without the icon:
+# Panel switch only, without sudo:
+#   ./wifi-hotspot.sh panel
+#
+# From a terminal:
 #   ./wifi-hotspot.sh check                 can this laptop do it right now?
 #   sudo ./wifi-hotspot.sh start [NAME]
 #   sudo ./wifi-hotspot.sh stop
@@ -34,6 +37,7 @@ UDEV_RULE=/run/udev/rules.d/90-wifi-hotspot.rules
 INSTALLED=/usr/local/bin/wifi-hotspot
 CONF=/etc/wifi-hotspot.conf     # line 1: name, line 2: password (root-only)
 LAUNCHER=/usr/local/share/applications/wifi-hotspot.desktop
+EXTENSION=one-click-hotspot@local    # GNOME extension, in the user's home folder
 
 die() { echo "Error: $*" >&2; exit 1; }
 
@@ -232,11 +236,45 @@ cmd_stop() {
 # asking for the password in a window and reporting in a notification.
 cmd_toggle() {
     local action=start out code=0
-    [[ -e /sys/class/net/$AP_IF ]] && action=stop
+    systemctl is-active --quiet "$UNIT" && action=stop
     out=$(pkexec "$INSTALLED" "$action" 2>&1) || code=$?
     [[ $code -ne 126 ]] || return 0     # password window was closed
     notify-send -a Hotspot -i network-wireless-hotspot-symbolic Hotspot "${out%%$'\n'*}"
     return "$code"
+}
+
+extension_dir() { echo "${XDG_DATA_HOME:-$HOME/.local/share}/gnome-shell/extensions/$EXTENSION"; }
+
+# Adds the Quick Settings switch and top bar icon for the current user.
+cmd_panel() {
+    [[ $EUID -ne 0 ]] || die "run this one without sudo"
+    local source dest enabled
+    source=$(dirname "$(readlink -f "$0")")/extension
+    [[ -d $source ]] || die "run this from the downloaded project folder"
+    dest=$(extension_dir)
+    mkdir -p "$dest"
+    install -m 644 "$source"/metadata.json "$source"/extension.js "$dest"
+
+    # "gnome-extensions enable" rejects extensions GNOME has not loaded yet.
+    enabled=$(gsettings get org.gnome.shell enabled-extensions)
+    case $enabled in
+        *"'$EXTENSION'"*) ;;
+        *"[]") gsettings set org.gnome.shell enabled-extensions "['$EXTENSION']" ;;
+        *) gsettings set org.gnome.shell enabled-extensions "${enabled%]}, '$EXTENSION']" ;;
+    esac
+    echo "The panel switch is installed. Log out and back in to see it."
+}
+
+cmd_panel_remove() {
+    [[ $EUID -ne 0 ]] || die "run this one without sudo"
+    gnome-extensions disable "$EXTENSION" 2>/dev/null || true
+    rm -rf "$(extension_dir)"
+}
+
+# Runs one of this script's commands as the user who called sudo.
+as_user() {
+    sudo -u "$SUDO_USER" -H env \
+        DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u "$SUDO_USER")/bus" "$0" "$@"
 }
 
 cmd_install() {
@@ -262,11 +300,13 @@ Keywords=wifi;share;internet;
 EOF
     chmod 644 "$LAUNCHER"
     echo "Done. Open your apps and click \"Hotspot\" to turn it on, and again to turn it off."
+    if [[ -n ${SUDO_USER:-} && -d $(dirname "$(readlink -f "$0")")/extension ]]; then as_user panel; fi
 }
 
 cmd_uninstall() {
     need_root uninstall
     cleanup
+    if [[ -n ${SUDO_USER:-} ]]; then as_user panel-remove || true; fi
     rm -f "$LAUNCHER" "$CONF" "$INSTALLED"
     echo "The Hotspot icon is removed, and the hotspot is off."
 }
@@ -278,5 +318,7 @@ case ${1:-} in
     toggle)    cmd_toggle ;;
     install)   cmd_install "${2:-}" ;;
     uninstall) cmd_uninstall ;;
-    *) echo "Usage: $0 install [NAME] | uninstall | check | start [NAME] | stop" >&2; exit 2 ;;
+    panel)     cmd_panel ;;
+    panel-remove) cmd_panel_remove ;;
+    *) echo "Usage: $0 install [NAME] | uninstall | panel | check | start [NAME] | stop" >&2; exit 2 ;;
 esac

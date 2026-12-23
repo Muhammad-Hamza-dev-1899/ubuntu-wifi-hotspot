@@ -1,0 +1,6 @@
+{
+  "uuid": "one-click-hotspot@local",
+  "name": "Ubuntu Wi-Fi Hotspot",
+  "description": "Hotspot switch in Quick Settings, with an icon in the top bar while it is on.",
+  "shell-version": ["50"]
+}
