@@ -53,12 +53,27 @@ The switch shows whether the hotspot is really running, however it was started,
 so it also goes off if the hotspot crashes. The hotspot stays on until you turn
 it off or restart the laptop.
 
-There is also a **Hotspot** icon in your apps that does the same job.
+### See who is connected
+
+Click the arrow on the **Hotspot** switch. It lists each connected device with
+its name, IP address and hardware address. **Block** disconnects a device and
+keeps it out, also after a restart; **Unblock** lets it back in. Both ask for
+your laptop password.
+
+Phones can change their hardware address, so a determined guest can get around a
+block. To lock everyone out for certain, change the hotspot password with the
+command below, then turn the hotspot off and on.
+
+### Other ways
+
+There is also a **Hotspot** icon in your apps that turns it on and off.
 
 | To do this | Run |
 |---|---|
 | Change the name or password | `sudo wifi-hotspot install "New Name"` |
 | Turn it on or off from a terminal | `sudo wifi-hotspot start` / `sudo wifi-hotspot stop` |
+| See connected and blocked devices | `wifi-hotspot devices` |
+| Block or unblock a device | `sudo wifi-hotspot block ADDRESS` / `sudo wifi-hotspot unblock ADDRESS` |
 | Add only the panel switch (from this folder) | `./wifi-hotspot.sh panel` |
 | Remove everything except `hostapd` | `sudo wifi-hotspot uninstall` |
 
@@ -107,7 +122,10 @@ That reads: one client plus one access point, on a single channel. So the script
 4. has NetworkManager share your internet with that bridge (addresses, DNS, NAT)
 
 The panel switch asks systemd whether `hostapd` is running, and listens for
-changes instead of checking repeatedly.
+changes instead of checking repeatedly. The device list comes from the Wi-Fi
+driver, with names and IP addresses from NetworkManager's log entries, so
+reading it needs an administrator account but no password. It is refreshed only
+while the menu is open.
 
 ### Why not let NetworkManager run `ap0` too?
 

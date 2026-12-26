@@ -16,6 +16,9 @@
 #   ./wifi-hotspot.sh check                 can this laptop do it right now?
 #   sudo ./wifi-hotspot.sh start [NAME]
 #   sudo ./wifi-hotspot.sh stop
+#   ./wifi-hotspot.sh devices               who is connected, and who is blocked
+#   sudo ./wifi-hotspot.sh block ADDRESS    disconnect a device and keep it out
+#   sudo ./wifi-hotspot.sh unblock ADDRESS
 #
 # hostapd runs the access point, in the background as a systemd unit, and
 # NetworkManager hands out addresses and shares the internet through a bridge
@@ -31,11 +34,14 @@ UNIT=wifi-hotspot.service
 PROFILE=wifi-hotspot
 PROFILE_FILE=/run/NetworkManager/system-connections/$PROFILE.nmconnection
 HOSTAPD_CONF=/run/wifi-hotspot.conf
+DENY_FILE=/run/wifi-hotspot.deny      # blocked addresses, in hostapd's format
+CONTROL_DIR=/run/wifi-hotspot-control # for giving a running hostapd commands
 UDEV_RULE=/run/udev/rules.d/90-wifi-hotspot.rules
 
 # Created by "install", removed by "uninstall".
 INSTALLED=/usr/local/bin/wifi-hotspot
 CONF=/etc/wifi-hotspot.conf     # line 1: name, line 2: password (root-only)
+BLOCKED=/etc/wifi-hotspot.blocked     # one "ADDRESS NAME" per line
 LAUNCHER=/usr/local/share/applications/wifi-hotspot.desktop
 EXTENSION=one-click-hotspot@local    # GNOME extension, in the user's home folder
 
@@ -110,7 +116,8 @@ cleanup() {
     nmcli connection delete "$PROFILE" >/dev/null 2>&1 || true
     iw dev "$AP_IF" del 2>/dev/null || true
     ip link del "$BRIDGE" 2>/dev/null || true
-    rm -f "$PROFILE_FILE" "$HOSTAPD_CONF" "$UDEV_RULE"
+    rm -f "$PROFILE_FILE" "$HOSTAPD_CONF" "$DENY_FILE" "$UDEV_RULE"
+    rm -rf "$CONTROL_DIR"   # left behind if hostapd crashed
     udevadm control --reload 2>/dev/null || true
 }
 
@@ -170,6 +177,7 @@ bring_up() {
     udevadm settle --timeout=5
 
     ( umask 077
+      if [[ -f $BLOCKED ]]; then awk '{print $1}' "$BLOCKED"; fi >"$DENY_FILE"
       cat >"$PROFILE_FILE" <<EOF
 [connection]
 id=$PROFILE
@@ -200,6 +208,8 @@ wpa=2
 wpa_key_mgmt=WPA-PSK
 rsn_pairwise=CCMP
 wpa_passphrase=$PASS
+deny_mac_file=$DENY_FILE
+ctrl_interface=$CONTROL_DIR
 EOF
     )
     nmcli connection load "$PROFILE_FILE"
@@ -230,6 +240,89 @@ cmd_stop() {
     need_root stop
     cleanup
     echo "Hotspot is off."
+}
+
+# Prints "ADDRESS IP NAME" for each device that was given an IP address since the
+# laptop started. NetworkManager's lease file has the same, but only root can
+# read it; the system log is open to administrators.
+known_devices() {
+    { journalctl -b -q -o cat _SYSTEMD_UNIT=NetworkManager.service \
+        -g "DHCPACK\($BRIDGE\)" 2>/dev/null || true; } |
+        awk '{ip[$3]=$2} $4!=""{name[$3]=$4}
+             END{for(m in ip) print m, ip[m], (m in name ? name[m] : "-")}'
+}
+
+connected_devices() {
+    { iw dev "$AP_IF" station dump 2>/dev/null || true; } | awk '$1=="Station"{print $2}'
+}
+
+# Tab-separated state, address, IP and name, with "-" for unknown.
+list_devices() {
+    local known mac ip name
+    known=$(known_devices)
+    for mac in $(connected_devices); do
+        read -r ip name <<<"$(awk -v m="$mac" '$1==m{print $2, $3}' <<<"$known")"
+        printf 'connected\t%s\t%s\t%s\n' "$mac" "${ip:--}" "${name:--}"
+    done
+    [[ -f $BLOCKED ]] || return 0
+    while read -r mac name; do
+        printf 'blocked\t%s\t-\t%s\n' "$mac" "${name:--}"
+    done <"$BLOCKED"
+}
+
+# "--raw" is for the panel switch.
+cmd_devices() {
+    local devices state mac ip name
+    devices=$(list_devices)
+    if [[ ${1:-} == --raw ]]; then
+        [[ -z $devices ]] || printf '%s\n' "$devices"
+    elif [[ -z $devices ]]; then
+        echo "No devices are connected."
+    else
+        printf '%-10s %-18s %-16s %s\n' STATE ADDRESS IP NAME
+        while IFS=$'\t' read -r state mac ip name; do
+            printf '%-10s %-18s %-16s %s\n' "$state" "$mac" "$ip" "$name"
+        done <<<"$devices"
+    fi
+}
+
+# Sets MAC from an address typed by the user.
+parse_mac() {
+    MAC=${1,,}
+    [[ $MAC =~ ^([0-9a-f]{2}:){5}[0-9a-f]{2}$ ]] ||
+        die "give a device address like 1a:2b:3c:4d:5e:6f; see: $0 devices"
+}
+
+# Gives the running hostapd a command. hostapd_cli exits 0 even if it fails.
+hostapd_command() {
+    [[ $(hostapd_cli -p "$CONTROL_DIR" -i "$AP_IF" "$@" 2>&1) == OK ]]
+}
+
+cmd_block() {
+    need_root "block ADDRESS"
+    parse_mac "${1:-}"
+    local name
+    if ! grep -qs "^$MAC " "$BLOCKED"; then
+        name=$(known_devices | awk -v m="$MAC" '$1==m{print $3}')
+        echo "$MAC ${name:--}" >>"$BLOCKED"
+        chmod 644 "$BLOCKED"
+    fi
+    if systemctl is-active --quiet "$UNIT"; then
+        hostapd_command deny_acl ADD_MAC "$MAC" && hostapd_command deauthenticate "$MAC" ||
+            die "the block starts next time; turn the hotspot off and on to apply it now"
+    fi
+    echo "Blocked $MAC."
+}
+
+cmd_unblock() {
+    need_root "unblock ADDRESS"
+    parse_mac "${1:-}"
+    [[ ! -f $BLOCKED ]] || sed -i "/^$MAC /d" "$BLOCKED"
+    if systemctl is-active --quiet "$UNIT"; then
+        hostapd_command deny_acl DEL_MAC "$MAC" ||
+            die "unblocked from next time; turn the hotspot off and on to apply it now"
+    fi
+    echo "Unblocked $MAC."
 }
 
 # What the app icon runs, as the normal user: flips the hotspot on or off,
@@ -307,7 +400,7 @@ cmd_uninstall() {
     need_root uninstall
     cleanup
     if [[ -n ${SUDO_USER:-} ]]; then as_user panel-remove || true; fi
-    rm -f "$LAUNCHER" "$CONF" "$INSTALLED"
+    rm -f "$LAUNCHER" "$CONF" "$BLOCKED" "$INSTALLED"
     echo "The Hotspot icon is removed, and the hotspot is off."
 }
 
@@ -316,9 +409,12 @@ case ${1:-} in
     start)     cmd_start "${2:-}" ;;
     stop)      cmd_stop ;;
     toggle)    cmd_toggle ;;
+    devices)   cmd_devices "${2:-}" ;;
+    block)     cmd_block "${2:-}" ;;
+    unblock)   cmd_unblock "${2:-}" ;;
     install)   cmd_install "${2:-}" ;;
     uninstall) cmd_uninstall ;;
     panel)     cmd_panel ;;
     panel-remove) cmd_panel_remove ;;
-    *) echo "Usage: $0 install [NAME] | uninstall | panel | check | start [NAME] | stop" >&2; exit 2 ;;
+    *) echo "Usage: $0 install [NAME] | uninstall | panel | check | start [NAME] | stop | devices | block ADDRESS | unblock ADDRESS" >&2; exit 2 ;;
 esac
